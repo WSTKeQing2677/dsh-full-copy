@@ -309,8 +309,7 @@ window.__ModuleLoader__.load({
      * @param sessionId - Session owning the rendered Turn.
      * @returns reader returning the Turn's `assistant-step` data values.
      */
-    function createStepReader(ctx, sessionId) {
-      return (turn) => {
+    function createStepReader(ctx, sessionId) {      return (turn) => {
         try {
           const binding = ctx.sessions.binding(sessionId);
           if (binding === undefined) return [];
@@ -330,11 +329,133 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /* ------------------------------------------------------------------ *
+     * 原文清单: token-thrift leaves a `read`-able locator in the notice of
+     * every result it folded. Copying those locators along with the turn keeps
+     * the export honest — whoever receives it can fetch the exact original
+     * instead of trusting a shortened copy. Derived from the notices; when
+     * none are present the section simply does not appear.
+     * ------------------------------------------------------------------ */
+
+    /** A trimmed result's notice: `本次内容的原文 N 字符：<locator> —— ...`. */
+    const SPILL_TRIM = /本次内容的原文 (\d+) 字符：(.+?) —— /;
+    /** The same, when the tool had already cut the head: `真正完整的输出在 <file>`. */
+    const SPILL_TRUNCATED = /本次只收到 (\d+) 字符；真正完整的输出在 (.+?)(?: \.\.\.\]|\r?\n|$)/;
+    /** A deduped result's notice, which names the tool and the locator. */
+    const SPILL_DEDUPE = /完全相同（(\d+) 字符）[\s\S]*?原文可按需读取：(.+?) —— /;
+    /** The tool named in a dedupe notice: `与第 2 次 pwsh 调用…`. */
+    const SPILL_DEDUPE_TOOL = /与第 \d+ 次 (\S+) 调用返回的内容完全相同/;
+    /** Heading and one-line explanation of the appended section. */
+    const SPILL_HEADING = '## 原文清单';
+    const SPILL_INTRO = '以下工具结果被 token-thrift 收起，原文可按路径用 read 取回：';
+
+    /** The Session's committed event entries, from the first source carrying any. */
+    function committedEntries(session) {
+      const sources = [session && session.eventSource, session && session.events];
+      for (const source of sources) {
+        if (source === undefined || source === null || typeof source.getSnapshot !== 'function') continue;
+        let snapshot;
+        try {
+          snapshot = source.getSnapshot();
+        } catch (error) {
+          continue;
+        }
+        if (snapshot && Array.isArray(snapshot.entries)) return snapshot.entries;
+      }
+      return undefined;
+    }
+
+    /** Text carried by one `tool/result` event, or '' for any other shape. */
+    function toolResultText(event) {
+      if (event === null || typeof event !== 'object') return '';
+      const content = event.data && event.data.message ? event.data.message.content : undefined;
+      if (!Array.isArray(content)) return '';
+      let text = '';
+      for (const block of content) {
+        if (block !== null && typeof block === 'object' && typeof block.text === 'string') text += block.text;
+      }
+      return text;
+    }
+
+    /**
+     * Build the reader that lists this Turn's folded originals.
+     * @param ctx - Client plugin context.
+     * @param sessionId - Session owning the rendered Turn.
+     * @returns reader returning `[{ tool, chars, path }]`, newest last.
+     */
+    function createSpillReader(ctx, sessionId) {
+      return (turn) => {
+        try {
+          const turnNumber = turn && typeof turn.turn === 'number' ? turn.turn : Number(turn);
+          if (!Number.isSafeInteger(turnNumber)) return [];
+          const binding = ctx.sessions.binding(sessionId);
+          const session = binding && binding.session;
+          if (session === undefined || session === null) return [];
+          const entries = committedEntries(session);
+          if (entries === undefined) return [];
+
+          const names = new Map();
+          const spills = [];
+          for (const entry of entries) {
+            const event = entry !== null && typeof entry === 'object' && entry.event !== undefined ? entry.event : entry;
+            if (event === null || typeof event !== 'object') continue;
+            if (event.type === 'tool/call') {
+              const callId = event.data && event.data.callId;
+              const name = event.data && event.data.name;
+              if (callId !== undefined && typeof name === 'string') names.set(callId, name);
+              continue;
+            }
+            if (event.type !== 'tool/result') continue;
+            const data = event.data;
+            if (!data || data.turn !== turnNumber) continue;
+            const text = toolResultText(event);
+            if (text === '') continue;
+            const callId = data.message && data.message.toolCallId;
+            const tool = names.get(callId) ?? 'tool';
+
+            const trimmed = SPILL_TRIM.exec(text);
+            if (trimmed !== null) {
+              spills.push({ tool, chars: Number(trimmed[1]), path: trimmed[2].trim() });
+              continue;
+            }
+            const deduped = SPILL_DEDUPE.exec(text);
+            if (deduped !== null) {
+              const named = SPILL_DEDUPE_TOOL.exec(text);
+              spills.push({ tool: named === null ? tool : named[1], chars: Number(deduped[1]), path: deduped[2].trim() });
+              continue;
+            }
+            const truncated = SPILL_TRUNCATED.exec(text);
+            if (truncated !== null) {
+              spills.push({ tool, chars: Number(truncated[1]), path: truncated[2].trim() });
+            }
+          }
+          // One locator per path, keeping the first mention: the same file must not
+          // be listed twice because two notices happened to point at it.
+          const seen = new Set();
+          return spills.filter((spill) => {
+            if (seen.has(spill.path)) return false;
+            seen.add(spill.path);
+            return true;
+          });
+        } catch (error) {
+          console.warn('[full-copy] could not read folded originals', error);
+          return [];
+        }
+      };
+    }
+
+    /** The appended Markdown block, or '' when nothing was folded in this Turn. */
+    function spillSection(spills) {
+      if (!Array.isArray(spills) || spills.length === 0) return '';
+      const lines = spills.map((spill) => `- [${spill.tool}] ${spill.chars} 字符 → ${spill.path}`);
+      return `${SPILL_HEADING}\n\n${SPILL_INTRO}\n\n${lines.join('\n')}`;
+    }
+
     /**
      * One completed Turn's copy action.
      * @param props - Turn owner currency, locale seat, and the step reader.
      */
-    function FullCopyButton({ turn, t, readAssistantBlocks }) {
+    function FullCopyButton({ turn, t, readAssistantBlocks, readSpills }) {
       const [state, setState] = React.useState('idle');
       const timer = React.useRef(0);
 
@@ -372,7 +493,17 @@ window.__ModuleLoader__.load({
             console.warn('[full-copy] step reader failed', error);
           }
         }
-        const markdown = buildMarkdown(collectBlocks(steps, closingBlocks(turn)));
+        let spills = [];
+        if (typeof readSpills === 'function') {
+          try {
+            spills = readSpills(turn);
+          } catch (error) {
+            console.warn('[full-copy] spill reader failed', error);
+          }
+        }
+        const markdown = [buildMarkdown(collectBlocks(steps, closingBlocks(turn))), spillSection(spills)]
+          .filter((part) => part !== '')
+          .join('\n\n');
         const turnNumber = turn && typeof turn.turn === 'number' ? turn.turn : '?';
         if (markdown === '') {
           console.warn('[full-copy] turn ' + turnNumber + ' has no copyable content');
@@ -436,7 +567,10 @@ window.__ModuleLoader__.load({
         label: 'Full Copy',
         order: 10,
         locale: NS,
-        inject: (sessionId) => ({ readAssistantBlocks: createStepReader(ctx, sessionId) }),
+        inject: (sessionId) => ({
+          readAssistantBlocks: createStepReader(ctx, sessionId),
+          readSpills: createSpillReader(ctx, sessionId),
+        }),
       }, FullCopyButton));
     }
 

@@ -23,6 +23,21 @@
 
 三段只在**有内容时**才出现：没思考就没有 `## 思考`，没调工具就没有 `## 工具调用`。
 
+## 还有一段：原文清单
+
+如果这一回合里有工具输出被 **token 节流插件（`dsh-token-thrift`）** 收起来过，导出末尾会多一节：
+
+```markdown
+## 原文清单
+
+以下工具结果被 token-thrift 收起，原文可按路径用 read 取回：
+
+- [pwsh] 40000 字符 → C:\Users\你\AppData\Local\Temp\dsh-spill-xxxx\...\pwsh.txt
+- [web_fetch] 9000 字符 → C:\Users\你\AppData\Local\Temp\dsh-spill-xxxx\...\web_fetch.txt
+```
+
+这样把整回合贴给别人时，对方手里不只有被折叠的摘要，还能顺路径取回**精确原文**。没被折叠过的回合不会多这一段，导出内容与以前完全一致；同一条路径只列一次。
+
 ## 它故意不复制什么
 
 | 不复制 | 为什么 |
@@ -66,7 +81,7 @@ git clone https://github.com/WSTKeQing2677/dsh-full-copy.git
 
 ## 兼容性
 
-- 只在 **DSH `0.2.1-rc.5` + Windows + Web UI** 上验证过。
+- 只在 **DSH `0.2.2-rc.5` + Windows + Web UI** 上验证过（`0.2.1-rc.5` 也验证过）。
 - 依赖 `conversation.chat.turnTail` 插槽及其 props。版本一变可能失效——它是纯 UI 插件，失效的最坏结果是**按钮不显示**，不影响聊天。
 - 宿主那排操作按钮是自绘的、没有可插入的插槽，所以这个按钮只能加在它**上方**，不能并排。
 

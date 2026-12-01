@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Full Copy",
-    "description": "Adds a \"Copy full turn\" action above the reply action row: one click copies the turn's reasoning, response, and tool-call summaries as Markdown."
+    "description": "Adds a \"Copy full turn\" action above the reply action row: one click copies the turn's reasoning, response, and tool-call summaries as Markdown. When token-thrift folded results in that turn, the export ends with a list of the original file paths."
   }
 }
